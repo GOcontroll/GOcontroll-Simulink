@@ -1,8 +1,11 @@
 %% GOcontroll 2026 http://www.gocontroll.com All rights reserved
 %% File : sfcn_canfd_receive.tlc
-%% Brief : TLC for the CAN FD receive block - Linux (SocketCAN) only.
+%% Brief : TLC for the CAN FD receive block - Linux (SocketCAN) and STM (FDCAN, Moduline S1).
 %%         Every frame on the bus, classic CAN or CAN FD, is passed on as a
 %%         CAN_FD_MESSAGE_BUS and triggers the function call output.
+%%         STM: the bus is initialised for CAN FD by its CAN configuration block; the frames
+%%         come in through a queue filled from the FIFO0 callback (struct canfd_frame of
+%%         GOcontroll-CodeBase). Not tested on a bus (2026-11-30).
 
 %implements sfcn_canfd_receive "C"
 
@@ -13,14 +16,17 @@
 %function BlockTypeSetup(block, system) void
 	%if ISEQUAL(get_platform(), "Linux")
 		%<LibAddToCommonIncludes("GO_communication_can.h")>
+	%elseif !SLibCodeGenForSim()
+		%<LibAddToCommonIncludes("GO_communication_can.h")>
+		%<LibAddToCommonIncludes("fdcan.h")>
+		%<LibAddToCommonIncludes("cmsis_os2.h")>
+		%<LibAddToCommonIncludes("print.h")>
 	%endif
 %endfunction
 
 %% Function: BlockInstanceSetup ================================================
 %function BlockInstanceSetup(block, system) void
-	%if !ISEQUAL(get_platform(), "Linux")
-		%<LibBlockReportError(block, "The CAN FD Receive block is for the Linux controllers (Moduline M1, L4, HMI1) only.")>
-	%endif
+	%assign platform = get_platform()
 	%assign module_id_par = CanKey(block)
 	%% Only one receive block is allowed per CAN bus
 	%assign can_recv_socket = "::can_%<module_id_par>_recv"
@@ -31,14 +37,66 @@
 		%assign %<can_recv_socket> = 1
 	%endif
 	%<ClaimCanMode(block, module_id_par, "fd")>
-	%<CreateCanSocket(module_id_par)>
+	%if ISEQUAL(platform, "Linux")
+		%<CreateCanSocket(module_id_par)>
+	%elseif !SLibCodeGenForSim()
+		%assign srcFile = LibGetModelDotCFile()
+		%openfile queue
+			osMessageQueueId_t can%<module_id_par>_fd_rx_queue;
+		%closefile queue
+		%<LibSetSourceFileSection(srcFile, "Definitions", queue)>
+		%% The frame is read straight into a canfd_frame: 64 data bytes, whatever the DLC says.
+		%openfile callback
+			void can%<module_id_par>_fd_rx_pending(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
+				if (RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) {
+					FDCAN_RxHeaderTypeDef header;
+					struct canfd_frame message;
+					while (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &header, message.data) == HAL_OK) {
+						GO_communication_can_fd_pack_header(&message, &header);
+						osMessageQueuePut(can%<module_id_par>_fd_rx_queue, &message, 0, 0);
+					}
+				}
+			}
+		%closefile callback
+		%<LibSetSourceFileSection(srcFile, "Functions", callback)>
+		%openfile errCallback
+			static void can%<module_id_par>_fd_error_callback(FDCAN_HandleTypeDef *hfdcan,
+			                                                  uint32_t ErrorStatusITs) {
+				GO_communication_can_bus_off_recovery(hfdcan, ErrorStatusITs);
+			}
+		%closefile errCallback
+		%<LibSetSourceFileSection(srcFile, "Functions", errCallback)>
+	%endif
 %endfunction
 
 %% Function: Start =============================================================
 %function Start(block, system) Output
+	%assign platform = get_platform()
 	%assign module_id_par = CanKey(block)
-	%<InitCanSocket(module_id_par, CanIfName(block))>
-	%<EnableCanFd(module_id_par)>
+	%if ISEQUAL(platform, "Linux")
+		%<InitCanSocket(module_id_par, CanIfName(block))>
+		%<EnableCanFd(module_id_par)>
+	%elseif !SLibCodeGenForSim()
+		%<RequireCanConfig(block, module_id_par)>
+		%assign hfdcan = "hfdcan%<module_id_par>"
+		%assign can_rx_buf = "::can_%<module_id_par>_rx"
+		%assign can_rx_buff = %<can_rx_buf>
+		%% As the CAN receive block: callbacks and notifications while the FDCAN is ready (after the
+		%% init of the CAN configuration block, before its start).
+		%openfile rxSetupBuf
+			can%<module_id_par>_fd_rx_queue = osMessageQueueNew(%<can_rx_buff>, sizeof(struct canfd_frame), NULL);
+			if (HAL_FDCAN_RegisterRxFifo0Callback(&%<hfdcan>,
+					can%<module_id_par>_fd_rx_pending) != HAL_OK)
+				err("Could not register rx callback: 0x%x\n", %<hfdcan>.ErrorCode);
+			if (HAL_FDCAN_RegisterErrorStatusCallback(&%<hfdcan>,
+					can%<module_id_par>_fd_error_callback) != HAL_OK)
+				err("Could not register error callback: 0x%x\n", %<hfdcan>.ErrorCode);
+			if (HAL_FDCAN_ActivateNotification(&%<hfdcan>,
+					FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_BUS_OFF, 0) != HAL_OK)
+				err("Could not activate notifications: 0x%x\n", %<hfdcan>.ErrorCode);
+		%closefile rxSetupBuf
+		%<LibMdlStartCustomCode(rxSetupBuf, "execution")>
+	%endif
 %endfunction
 
 %% Function: Outputs ===========================================================
@@ -46,6 +104,42 @@
 	%if !SLibCodeGenForSim()
 		%assign module_id_par = CanKey(block)
 		%assign message = LibBlockOutputSignal(1, "", "", 0)
+		%if !ISEQUAL(get_platform(), "Linux")
+		%<CanFdLengths()>
+		{
+			struct canfd_frame fd_frame;
+			while (!osMessageQueueGet(can%<module_id_par>_fd_rx_queue, &fd_frame, 0, 0)) {
+				uint8_T is_fd = (fd_frame.flags & CANFD_FLAG_FDF) ? 1U : 0U;
+				uint8_T len = fd_frame.len;
+				uint8_T dlc = 0U;
+				if (len > 64U) {
+					len = 64U;
+				}
+				while (dlc < 15U && go_canfd_len[dlc] < len) {
+					dlc++;
+				}
+				%<message>.ProtocolMode = is_fd;
+				%<message>.Extended = (fd_frame.flags & CANFD_FLAG_EXTID) ? 1U : 0U;
+				%<message>.Length = len;
+				%<message>.Remote = (fd_frame.flags & CANFD_FLAG_RTR) ? 1U : 0U;
+				%<message>.Error = 0U;
+				%<message>.BRS = (fd_frame.flags & CANFD_FLAG_BRS) ? 1U : 0U;
+				%<message>.ESI = (fd_frame.flags & CANFD_FLAG_ESI) ? 1U : 0U;
+				%<message>.DLC = dlc;
+				%<message>.ID = fd_frame.id;
+				%<message>.Reserved = 0U;
+				%<message>.Timestamp = 0.0;
+				memset(&%<message>.Data[0], 0, 64U);
+				memcpy(&%<message>.Data[0], &fd_frame.data[0], len);
+				%foreach callIdx = NumSFcnSysOutputCalls
+					%if LibIsEqual(SFcnSystemOutputCall[callIdx].BlockToCall,"unconnected")
+						%continue
+					%endif
+					%<LibBlockExecuteFcnCall(block, callIdx)>\
+				%endforeach
+			}
+		}
+		%else
 		{
 			/* Payload lengths a CAN FD frame can have, by DLC */
 			static const uint8_T canfd_len[16] = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 12U, 16U, 20U, 24U, 32U, 48U, 64U};
@@ -93,11 +187,14 @@
 				%endforeach
 			}
 		}
+		%endif
 	%endif
 %endfunction
 
 %% Function: Terminate =========================================================
 %function Terminate(block, system) Output
-	%assign module_id_par = CanKey(block)
-	%<CloseCanSocket(module_id_par)>
+	%if ISEQUAL(get_platform(), "Linux")
+		%assign module_id_par = CanKey(block)
+		%<CloseCanSocket(module_id_par)>
+	%endif
 %endfunction

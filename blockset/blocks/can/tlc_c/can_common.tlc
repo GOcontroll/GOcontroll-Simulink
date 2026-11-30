@@ -105,8 +105,10 @@
 %% --- Classic CAN and CAN FD on one bus ----------------------------------------
 
 %% A bus is used either by the CAN -msg blocks (classic frames only) or by the
-%% CAN FD blocks, not by both: the blocks of one bus share one socket and it is
-%% opened in one mode. Mode is "classic" or "fd".
+%% CAN FD blocks, not by both. On Linux the blocks of one bus share one socket and
+%% it is opened in one mode. On the Moduline S1 the bus is initialised for one mode
+%% (the CAN configuration block), and the receive callback of the classic blocks has
+%% room for 8 data bytes only. Mode is "classic" or "fd".
 %function ClaimCanMode(block, CanNum, Mode) void
 	%assign can_mode = "::can_%<CanNum>_mode"
 	%if EXISTS(%<can_mode>) == 0
@@ -129,5 +131,28 @@
 				printf("CAN bus %<CanNum>: CAN FD frames could not be switched on.\n");
 			}
 		}
+	%endif
+%endfunction
+
+%% --- STM (Moduline S1): CAN FD -----------------------------------------------
+
+%% The payload lengths a CAN FD frame can have, by DLC (once per model).
+%function CanFdLengths() void
+	%if EXISTS(::can_fd_lengths) == 0
+		%assign ::can_fd_lengths = 1
+		%openfile tmpBuf
+			static const uint8_T go_canfd_len[16] = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 12U, 16U, 20U, 24U, 32U, 48U, 64U};
+		%closefile tmpBuf
+		%<LibSetSourceFileSection(LibGetModelDotCFile(), "Definitions", tmpBuf)>
+	%endif
+%endfunction
+
+%% A CAN FD block on the Moduline S1 needs the CAN configuration block of its bus:
+%% that block initialises and starts the bus. Checked when the code is written
+%% (every BlockInstanceSetup has run by then).
+%function RequireCanConfig(block, CanNum) void
+	%assign can_config = "::can_%<CanNum>_config"
+	%if EXISTS(%<can_config>) == 0
+		%<LibBlockReportError(block, "CAN %<CanNum> has no CAN configuration block. On the Moduline S1 a CAN bus needs one: it sets the baudrate and, for the CAN FD blocks, the CAN FD data baudrate.")>
 	%endif
 %endfunction

@@ -3,10 +3,13 @@
 %% Brief : TLC for the CAN configuration block (STM / STM32H5 FDCAN only).
 %%         Emits GO_communication_can_initialize() to the execution section and GO_communication_can_start() to the
 %%         trailer - the config block is the sole owner of CAN init and start.
+%%         A bus the CAN FD blocks use (can_common.tlc: ClaimCanMode "fd") is initialised with
+%%         GO_communication_can_fd_initialize() and the CAN FD data baudrate of this block instead.
 
 %implements sfcn_can_config "C"
 
 %include "go_platform.tlc"
+%include "can_common.tlc"
 
 %% Function: BlockTypeSetup ====================================================
 %function BlockTypeSetup(block, system) void
@@ -34,6 +37,7 @@
 			%assign ::can_%<canNum>_rx         = block.RTWdata.canRxBuff
 			%assign ::can_%<canNum>_baud       = block.RTWdata.baudrate
 			%assign ::can_%<canNum>_autort     = block.RTWdata.autort
+			%assign ::can_%<canNum>_config     = 1
 		%else
 			%assign error = "2 or more CAN config blocks are configuring CAN %<canNum>, this is not allowed"
 			%<LibBlockReportError(block, error)>
@@ -51,9 +55,27 @@
 		%assign canNum   = block.RTWdata.canBus
 		%assign baudrate = block.RTWdata.baudrate
 		%assign autort   = block.RTWdata.autort
+		%% The CAN FD data baudrate: 0 = 500 kbit/s, 1 = 1 Mbit/s, 2 = 2 Mbit/s. A block of a model saved
+		%% before the field existed has none: 1 Mbit/s, the default of the mask.
+		%assign dataBaudrate = ISFIELD(block.RTWdata, "dataBaudrate") ? block.RTWdata.dataBaudrate : "1"
+		%assign canMode = "::can_%<canNum>_mode"
+		%assign isFd = EXISTS(%<canMode>) == 1 && ISEQUAL(%<canMode>, "fd")
+		%if isFd
+			%% Nominal 125, 250, 500 kbit/s and 1 Mbit/s against data 500 kbit/s, 1 and 2 Mbit/s.
+			%assign nominal = CAST("Number", baudrate)
+			%assign data = CAST("Number", dataBaudrate)
+			%if (nominal == 3 && data == 0)
+				%<LibBlockReportError(block, "The CAN FD data baudrate of CAN %<canNum> (500 kbit/s) is below its baudrate (1 Mbit/s). Choose a data baudrate that is the baudrate or higher.")>
+			%endif
+		%endif
 		%openfile initBuf
 			hfdcan%<canNum>.Instance = FDCAN%<canNum>;
+			%if isFd
+			/* CAN FD: the CAN FD blocks use this bus. Classic frames at the baudrate, the data of an FD frame at the data baudrate. */
+			GO_communication_can_fd_initialize(&hfdcan%<canNum>, %<baudrate>, %<dataBaudrate>, %<autort>);
+			%else
 			GO_communication_can_initialize(&hfdcan%<canNum>, %<baudrate>, %<autort>);
+			%endif
 		%closefile initBuf
 		%<LibMdlStartCustomCode(initBuf, "execution")>
 		%openfile startBuf

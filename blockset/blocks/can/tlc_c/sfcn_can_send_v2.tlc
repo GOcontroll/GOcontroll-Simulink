@@ -31,6 +31,8 @@
 		%assign module_id_par = CanKey(block)
 		%<ClaimCanMode(block, module_id_par, "classic")>
 		%<CreateCanSocket(module_id_par)>
+	%elseif ISEQUAL(platform, "STM")
+		%<ClaimCanMode(block, CanKey(block), "classic")>
 	%endif
 %endfunction
 

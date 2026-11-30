@@ -42,6 +42,7 @@
 		%<ClaimCanMode(block, module_id_par, "classic")>
 		%<CreateCanSocket(module_id_par)>
 	%elseif ISEQUAL(platform, "STM")
+		%<ClaimCanMode(block, module_id_par, "classic")>
 		%assign srcFile = LibGetModelDotCFile()
 		%openfile queue
 			osMessageQueueId_t can%<module_id_par>_rx_queue;
