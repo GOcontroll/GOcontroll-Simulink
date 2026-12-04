@@ -68,6 +68,9 @@ Then:
    options > Target*.
 4. Build (Ctrl+B) with the project folder as MATLAB's current folder.
 
+A project made with blockset 4 can keep its models: see
+[Moving a project from blockset 4 to blockset 5](#moving-a-project-from-blockset-4-to-blockset-5).
+
 A build writes `<model>_<major>.<minor>.<patch>` with the extensions `.elf`, `.a2l` and `.map`
 (Moduline S1 also `.srec` and `.bin`) into `build/` next to the model. The version comes from
 the **Software version** block in the model.
@@ -137,11 +140,144 @@ The blockset relies on [GOcontroll-CodeBase](https://github.com/GOcontroll/GOcon
 which is a submodule in `blockset/GOcontroll-CodeBase`. Without `--recurse-submodules`, run
 `git submodule update --init --recursive` afterwards.
 
+## Moving a project from blockset 4 to blockset 5
+
+A project made with blockset 4 uses the GOcontroll-Simulink Add-On, or a copy of the blockset
+in the project, and its models have the system target file `ert_linux.tlc`. The models can stay
+as they are. They need the blockset as a submodule and the new target `ert_gocontroll.tlc`. The
+blocks stay linked to the same libraries.
+
+**1. Before you start.** Commit your work and close the models. If blockset 4 is still
+installed, note the popup values of the GOcontroll blocks first. Step 5 explains why.
+
+```matlab
+mdl  = 'MyModel';                 % with blockset 4 still on the path
+load_system(mdl);
+blks = find_system(mdl, 'FollowLinks', 'on', 'LookUnderMasks', 'all', 'Type', 'block');
+fid  = fopen([mdl '_popups_v4.txt'], 'w');
+for k = 1:numel(blks)
+    m = Simulink.Mask.get(blks{k});
+    if isempty(m), continue; end
+    for p = m.Parameters(strcmp({m.Parameters.Type}, 'popup'))
+        fprintf(fid, '%s | %s | %s\n', getfullname(blks{k}), p.Name, p.Value);
+    end
+end
+fclose(fid);
+```
+
+**2. Remove blockset 4.** Uninstall the GOcontroll-Simulink Add-On (*Home > Add-Ons > Manage
+Add-Ons*), or delete the copy of the blockset and take it off the MATLAB path. Also remove
+start-up code that switches the Add-On on, such as `matlab.addons.enableAddon('GOcontroll-Simulink')`
+in a start-up file of a MATLAB project. Then restart MATLAB.
+
+**3. Add blockset 5 to the project.** In the project folder:
+
+```
+git submodule add -b main https://github.com/GOcontroll/GOcontroll-Simulink.git GOcontroll-Simulink
+git submodule update --init --recursive
+```
+
+Copy `startup.m` and `librarySetup.m` from
+[GOcontroll-Simulink-Starter](https://github.com/GOcontroll/GOcontroll-Simulink-Starter) into
+the project folder, and add the lines of its `.gitignore` to your own. If the project is a
+MATLAB project (`.prj`), also add `librarySetup.m` as a start-up file (*Project > Startup
+Shutdown*), so that the blockset is on the path before a model opens. Close and reopen the
+project, or start MATLAB in the project folder. `which ert_gocontroll.tlc` must show the file in
+`GOcontroll-Simulink`.
+
+**4. Switch each model to the new target.** Run this in the project folder for each model. The
+model must be saved and closed first. Set `target` to the controller of the model.
+
+```matlab
+mdl    = 'MyModel';
+target = 'Moduline L4';           % 'Moduline M1', 'Moduline L4' or 'Moduline HMI1'
+load_system(mdl);
+cs   = getActiveConfigSet(mdl);
+keep = {'tlcXcpTcpAddress', 'tlcXcpTcpPort', 'tlcLinuxPriority', 'tlcLinuxCompiler'};
+old  = cellfun(@(n) get_param(cs, n), keep, 'UniformOutput', false);
+% Switching the target resets general settings (solver, optimisation, code style, ...) to the
+% Embedded Coder defaults. Note them all and put them back afterwards.
+names  = fieldnames(get_param(cs, 'ObjectParameters'));
+before = {};
+for k = 1:numel(names)
+    try, before(end+1, :) = {names{k}, get_param(cs, names{k})}; catch, end %#ok<AGROW>
+end
+set_param(cs, 'SystemTargetFile', 'ert_gocontroll.tlc');
+targetOwn = {'SystemTargetFile', 'TemplateMakefile', 'ERTCustomFileTemplate', 'Description', 'GenerateMakefile'};
+for k = 1:size(before, 1)
+    n = before{k, 1};
+    if startsWith(n, {'tlc', 'Prod', 'Target'}) || any(strcmp(n, targetOwn)), continue; end
+    try
+        if ~isequal(get_param(cs, n), before{k, 2}), set_param(cs, n, before{k, 2}); end
+    catch
+    end
+end
+set_param(cs, 'tlcGOcontrollTarget', target);
+set_param(cs, 'tlcGOcontrollPlatformLock', 'Linux');
+for k = 1:numel(keep), set_param(cs, keep{k}, old{k}); end
+go_sync_target_options(mdl);
+% The model callbacks of the templates: load the blockset, and repair the options when
+% another blockset shadowed the target file.
+if isempty(strtrim(get_param(mdl, 'PreLoadFcn'))), set_param(mdl, 'PreLoadFcn', 'librarySetup;'); end
+set_param(mdl, 'PostLoadFcn', sprintf('go_repair_target_options(bdroot, true);\n%s', get_param(mdl, 'PostLoadFcn')));
+set_param(mdl, 'SimulationCommand', 'update');    % runs every mask initialization
+save_system(mdl);
+```
+
+*Upload* is *Do not upload* after the switch. Set *Auto upload* again if the model used it.
+
+**5. Check the popup values.** Blockset 5 renamed some popup options. When a saved value no
+longer exists, Simulink takes the **first** option. It gives no error and the model builds, but
+for example a different pin is used. Each case shows up once as a warning
+`Invalid setting in <block> (mask) '<name>' for parameter '<parameter>'`. Ignore the warnings
+for `canBus` and `can_if`: the mask initialization fills those lists itself. Set every other
+reported parameter to the value it had. If you made the list in step 1, run the same code again
+with `_popups_v5.txt` and compare the two files. Otherwise use the old model file from git
+(`git show HEAD~1:MyModel.slx`). Known renames from 4.6.0 to 5:
+
+| Block | Parameter | Blockset 4 | Blockset 5 |
+|---|---|---|---|
+| K15 Voltage | `k15pin` | `K15-1 (Connector C pin 2)` and so on | `K15-1 Connector C pin 2` and so on (without the brackets) |
+| CAN Receive, CAN Send | `ContrType` | `GOcontroll Moduline IV` / `Mini` / `Display` | `Moduline L4` / `M1` / `HMI1` |
+| Output Module (6 channel), before 4.6.0 | `C1flmod` … `C6flmod` | `Moduleslot 1` … | `Module 1` … |
+
+The `ContrType` popup of the module blocks, K15 Voltage and K30 Voltage is gone. It now
+follows *Target* by itself.
+
+**6. Own blocks that call the code base.** Blockset 5 comes with
+[GOcontroll-CodeBase](https://github.com/GOcontroll/GOcontroll-CodeBase), which has other
+names. An S-function, a TLC file or C code of your own that calls the code base of blockset 4
+has to use the new names. `module_common.tlc` keeps its functions. For example:
+
+| Blockset 4 | Blockset 5 |
+|---|---|
+| `#include "GocontrollProcessorboard.h"` | `#include "GO_board.h"` and `#include "GO_communication_modules.h"` |
+| `GocontrollProcessorboard_SendSpi(...)` | `GO_communication_modules_send_spi(...)` (same arguments) |
+| `GocontrollProcessorboard_SendReceiveSpi(...)` | `GO_communication_modules_send_receive_spi(...)` (same arguments) |
+| `GocontrollProcessorboard_ModuleInitialize(slot)` | `GO_communication_modules_initialize(slot)` |
+| `GocontrollProcessorboard_GetHardwareVersion()` | `GO_board_get_hardware_version()` |
+| `#include "GocontrollLin.h"` | `#include "GO_communication_lin.h"` |
+| `GocontrollLin_InitializeInterface()` | `GO_communication_lin_initialize_interface()` |
+
+For other functions, look in the headers in `blockset/GOcontroll-CodeBase/code`. Driver state
+that was global in blockset 4 is private now (`static`), for example `sl` of the LIN driver.
+Code that used it gets a link error (`undefined reference`) and has to keep its own handle, for
+example by opening the serial port itself.
+
+**7. Build and commit.** First delete the build results of blockset 4: `slprj/`,
+`<model>_generated_code/` and `<model>.slxc`. With those still in place, the first build stops
+before it starts with `Dot indexing is not supported for variables of this type`. Then build
+with Ctrl+B. The `.elf`, `.a2l` and `.map` are now written to
+`build/`, so a calibration tool that opened the `.a2l` next to the model has to open the one in
+`build/`. Commit the models, the submodule (`GOcontroll-Simulink` and `.gitmodules`) and the new
+files together.
+
 ## Earlier versions
 
 Blockset 4.x is on the branch [`gps`](https://github.com/GOcontroll/GOcontroll-Simulink/tree/gps)
-(release V4.6.0). Version 5 has a different folder layout and one target for all controllers;
-a model made with 4.x has to be moved to a new model made from a template.
+(release V4.6.0). Version 5 has a different folder layout and one target for all controllers.
+A project made with 4.x can be moved over: see
+[Moving a project from blockset 4 to blockset 5](#moving-a-project-from-blockset-4-to-blockset-5).
 
 ## License
 
