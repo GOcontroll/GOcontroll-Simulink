@@ -30,7 +30,22 @@
 
 function [version] = GOcontroll_Simulink_version()
 
-version = 'GOcontroll V5.0.1';
+version = 'GOcontroll V5.0.2';
+
+%% V5.0.2 Update 10-12-2026:
+% Linux controllers: module detection no longer registers a module from a wrong reply
+%   (CodeBase). One wrongly read bit in the bootloader reply could register an input module
+%   as absent (all inputs 0) or an output module with software version 0, which then got the
+%   old SPI protocol and was never configured. Both failed without a message until the next
+%   start. A refused reply now resets that module and tries again, up to 5 times, and is
+%   printed. Seen on a Moduline L4 in 10 of 62 starts
+% Linux controllers: all module slots are detected at the same time: about 0.4 s for 8
+%   modules instead of 2.9 s. All slots are reset at the start, also a slot without a block
+% CAN FD Receive and CAN FD Send blocks also for the Moduline S1, with the mask parameter
+%   CAN FD data baudrate on the CAN configuration block. Not tested on a bus
+% 4-20 mA Input Module: the mask explains the channel outputs in microampere and how to
+%   connect an active sensor
+% CodeBase: the application can read the controller serial number from the ESP (Moduline S1)
 
 %% V5.0.1 Update 26-11-2026:
 % The upload after a build is back: the option Upload (Do not upload / Auto upload) in
