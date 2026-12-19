@@ -46,6 +46,9 @@ version = 'GOcontroll V5.0.2';
 % 4-20 mA Input Module: the mask explains the channel outputs in microampere and how to
 %   connect an active sensor
 % CodeBase: the application can read the controller serial number from the ESP (Moduline S1)
+% CodeBase: the comments of GO_memory describe the flash storage of the Moduline S1 and say that
+%   GO_memory_emulation_initialize() runs once in main(), before any read or write. No code
+%   changed: GO_memory.c compiles to the same code for the S1 and the Linux controllers
 
 %% V5.0.1 Update 26-11-2026:
 % The upload after a build is back: the option Upload (Do not upload / Auto upload) in
